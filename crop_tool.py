@@ -14,7 +14,7 @@ import tkinter as tk
 DEFAULT_ASPECT = "16:10"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 PARENT_DIR = Path(__file__).resolve().parent
-DEFAULT_SOURCE_DIR = "/Users/roopjeetsingh/Downloads/beyond"
+DEFAULT_SOURCE_DIR = PARENT_DIR / "source_images"
 DEFAULT_OUTPUT_DIR = PARENT_DIR / "cropped"
 SKIPPED_IMAGES_FILE = ".skipped-images.json"
 
