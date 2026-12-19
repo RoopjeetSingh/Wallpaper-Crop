@@ -21,12 +21,13 @@ Wallpaper Crop opens images one by one and crops each to a chosen aspect ratio. 
 ## Features
 
 - [x] One image at a time, with a red `x/y` counter at the top left displaying the number of images cropped / total images
-- [x] Height is never cropped, only the width
-- [x] Click to set the left edge, right edge, or center
+- [x] Crops the excess dimension to match the requested aspect ratio
+- [x] Click to align the crop to an edge or center it
 - [x] Clicking Enter without using your mouse previews a centered crop, clicking enter again crops and saves the cropped image
 - [x] Esc clears the box so that you can crop again
+- [x] X permanently deletes the source image and skips to the next image
 - [x] Right arrow postpones an image until the end
-- [x] Left arrow goes back to recrop, and confirming overwrites the previously cropped image
+- [x] Left arrow revisits the previously viewed image, including postponed images; saving overwrites any existing crop
 - [x] Already cropped images are skipped on the next run of the same folder
 - [x] User is asked for the Aspect ratio, source folder, and output folder but you can keep the default values
 
@@ -58,13 +59,20 @@ If the output folder already has a file with the same name as a source image, th
 
 | Key | Action |
 | --- | --- |
-| Click | Place the crop. Left side is the left border, right side is the right border, middle is the center |
+| Click | Place the crop. For a width crop, left/right align the respective border and middle centers it. For a height crop, top/bottom align the respective border and middle centers it |
 | Enter | With no box, show a centered crop. With a box, save and open the next image |
 | Esc | Clear the box |
+| X | Permanently delete the current source image and skip to the next image, keeping any existing crop |
 | Right arrow | Postpone the current image to the end. The counter does not advance. After going back, it moves forward again |
-| Left arrow | Show the previous image so that we can recrop it |
+| Left arrow | Show the previously viewed image, including images postponed with Right; deleted images are excluded |
 
-The red counter is `x/y`: the current image number and the total number of images. Skipping does not increase `x`.
+The red counter is `x/y`: the current crop position and the total number of images. Pending images use the number of saved crops plus one; revisiting a saved crop shows its saved position. Postponing does not increase progress. Pressing X reduces `y` by one after a successful deletion. Failed deletions leave the counter unchanged.
+
+Left follows viewing order, not just saved crops. Right moves forward through that history until you return to the current pending image; it then postpones images as usual. Saving a postponed image while going back removes it from the pending queue, so it will not be offered again at the end. Revisiting or resaving an image does not count it twice. Viewing history is kept only for the current session and stores file paths, not loaded images.
+
+Pressing X deletes the source file immediately, without confirmation or moving it to the Trash. Deleted images do not return at the end, when going back, or on later runs. Existing crops are kept if you delete while recropping. If deletion fails, an error is shown and the current image stays open.
+
+Older entries in `.skipped-images.json` inside the output folder are still respected, but their source files are not deleted automatically. Remove an entry to make that image eligible again; images with existing crops will still be skipped as before. New deletions do not need entries in this file.
 
 ## Results
 

@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Manual cropper — full height retained, width cropped via click."""
+"""Manual cropper — crop the excess dimension via click."""
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
+from tkinter import messagebox
 
 from PIL import Image, ImageTk
 import tkinter as tk
@@ -12,8 +14,9 @@ import tkinter as tk
 DEFAULT_ASPECT = "16:10"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 PARENT_DIR = Path(__file__).resolve().parent
-DEFAULT_SOURCE_DIR = PARENT_DIR / "source_images"
+DEFAULT_SOURCE_DIR = "/Users/roopjeetsingh/Downloads/beyond"
 DEFAULT_OUTPUT_DIR = PARENT_DIR / "cropped"
+SKIPPED_IMAGES_FILE = ".skipped-images.json"
 
 
 def ask(label: str, default: str) -> str:
@@ -55,13 +58,30 @@ def ask_dir(label: str, default: Path, must_exist: bool) -> Path:
         return path
 
 
+def read_skipped_images(output_dir: Path) -> set[str]:
+    path = output_dir / SKIPPED_IMAGES_FILE
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return set()
+    try:
+        skipped = json.loads(contents)
+    except json.JSONDecodeError as err:
+        raise ValueError(f"Invalid skipped-image list in {path}: {err}") from err
+    if not isinstance(skipped, list) or any(not isinstance(item, str) for item in skipped):
+        raise ValueError(f"Invalid skipped-image list in {path}: expected a list of paths")
+    return set(skipped)
+
+
 def list_images(folder: Path, output_dir: Path) -> list[Path]:
+    skipped = read_skipped_images(output_dir)
     return sorted(
         p
         for p in folder.iterdir()
         if p.is_file()
         and p.suffix.lower() in IMAGE_EXTS
         and not (output_dir / p.name).exists()
+        and str(p.resolve()) not in skipped
     )
 
 
@@ -69,29 +89,38 @@ def crop_width_for_height(height: int, aspect_w: float, aspect_h: float) -> int:
     return round(height * aspect_w / aspect_h)
 
 
+def crop_height_for_width(width: int, aspect_w: float, aspect_h: float) -> int:
+    return round(width * aspect_h / aspect_w)
+
+
 def compute_crop_left(click_x: float | None, img_w: int, crop_w: int) -> int:
-    """Resolve horizontal crop origin from a click (or None for center)."""
-    if crop_w >= img_w:
+    return compute_crop_origin(click_x, img_w, crop_w)
+
+
+def compute_crop_top(click_y: float | None, img_h: int, crop_h: int) -> int:
+    return compute_crop_origin(click_y, img_h, crop_h)
+
+
+def compute_crop_origin(click_position: float | None, image_length: int, crop_length: int) -> int:
+    """Resolve a crop origin from a click (or None for center)."""
+    if crop_length >= image_length:
         return 0
 
-    if click_x is None:
-        return (img_w - crop_w) // 2
+    if click_position is None:
+        return (image_length - crop_length) // 2
 
-    x = click_x
-    can_fit_left = x >= crop_w  # room for crop to the left of click
-    can_fit_right = x + crop_w <= img_w  # room for crop to the right of click
+    position = click_position
+    can_fit_before = position >= crop_length
+    can_fit_after = position + crop_length <= image_length
 
-    if not can_fit_left and can_fit_right:
-        # Left side → click is the left border
-        left = x
-    elif not can_fit_right and can_fit_left:
-        # Right side → click is the right border
-        left = x - crop_w
+    if not can_fit_before and can_fit_after:
+        origin = position
+    elif not can_fit_after and can_fit_before:
+        origin = position - crop_length
     else:
-        # Both possible, or neither → center on click
-        left = x - crop_w / 2
+        origin = position - crop_length / 2
 
-    return int(max(0, min(round(left), img_w - crop_w)))
+    return int(max(0, min(round(origin), image_length - crop_length)))
 
 
 class CropApp:
@@ -105,6 +134,7 @@ class CropApp:
     ) -> None:
         self.pending = list(images)
         self.history: list[Path] = []
+        self.visited: list[Path] = []
         self.review: int | None = None
         self.total = len(images)
         self.output_dir = output_dir
@@ -152,7 +182,7 @@ class CropApp:
 
         self.hint = tk.Label(
             self.root,
-            text="Click to place crop  ·  Enter to confirm  ·  Esc to clear  ·  → skip  ·  ← recrop",
+            text="Click to place crop  ·  Enter to confirm  ·  Esc to clear  ·  X delete source  ·  → postpone  ·  ← previous",
             fg="#888888",
             bg="#1a1a1a",
             font=("Helvetica", 11),
@@ -168,6 +198,8 @@ class CropApp:
         self.root.bind_all("<Return>", self.on_enter)
         self.root.bind_all("<KP_Enter>", self.on_enter)
         self.root.bind_all("<Escape>", self.on_escape)
+        self.root.bind_all("<KeyPress-x>", self.on_skip)
+        self.root.bind_all("<KeyPress-X>", self.on_skip)
         self.root.bind_all("<Right>", self.on_right)
         self.root.bind_all("<Left>", self.on_left)
 
@@ -175,16 +207,17 @@ class CropApp:
 
     def current_path(self) -> Path | None:
         if self.review is not None:
-            return self.history[self.review]
+            return self.visited[self.review]
         if not self.pending:
             return None
         return self.pending[0]
 
     def counter_text(self) -> str:
         if self.review is not None:
-            current = self.review + 1
+            path = self.visited[self.review]
+            current = self.history.index(path) + 1 if path in self.history else len(self.history) + 1
         elif not self.pending:
-            current = self.total
+            current = len(self.history)
         else:
             current = len(self.history) + 1
         return f"{current}/{self.total}"
@@ -194,7 +227,7 @@ class CropApp:
         self.crop_box = None
         self.counter.config(text=self.counter_text())
         if path is None:
-            self.status.config(text="Done — all images cropped.")
+            self.status.config(text="Done — all images cropped or deleted.")
             self.root.title(f"{self.aspect_label} Crop Tool")
             self.canvas.delete("all")
             self.pil_image = None
@@ -202,7 +235,7 @@ class CropApp:
 
         self.pil_image = Image.open(path).convert("RGB")
         self.root.title(f"{self.aspect_label} Crop Tool — {path.name}")
-        note = "recrop  ·  " if self.review is not None else ""
+        note = "recrop  ·  " if path in self.history else ""
         self.status.config(
             text=f"{note}{path.name}  ·  {self.pil_image.width}×{self.pil_image.height}"
         )
@@ -247,8 +280,13 @@ class CropApp:
         full_x1, full_y1 = ox + iw * s, oy + ih * s
 
         dim = "#000000"
-        self.canvas.create_rectangle(full_x0, full_y0, x0, full_y1, fill=dim, stipple="gray50", outline="")
-        self.canvas.create_rectangle(x1, full_y0, full_x1, full_y1, fill=dim, stipple="gray50", outline="")
+        for bounds in (
+            (full_x0, full_y0, x0, full_y1),
+            (x1, full_y0, full_x1, full_y1),
+            (x0, full_y0, x1, y0),
+            (x0, y1, x1, full_y1),
+        ):
+            self.canvas.create_rectangle(*bounds, fill=dim, stipple="gray50", outline="")
 
         self.canvas.create_rectangle(x0, y0, x1, y1, outline="#00e5a8", width=2)
         # Corner ticks
@@ -263,22 +301,41 @@ class CropApp:
             return None
         return ix
 
-    def set_crop_from_click(self, click_x: float | None) -> None:
+    def canvas_to_image_y(self, canvas_y: float) -> float | None:
+        if self.pil_image is None:
+            return None
+        iy = (canvas_y - self.offset_y) / self.display_scale
+        if iy < 0 or iy > self.pil_image.height:
+            return None
+        return iy
+
+    def set_crop_from_click(
+        self, click_x: float | None, click_y: float | None = None
+    ) -> None:
         if self.pil_image is None:
             return
         iw, ih = self.pil_image.size
-        crop_w = crop_width_for_height(ih, self.aspect_w, self.aspect_h)
-        left = compute_crop_left(click_x, iw, crop_w)
-        self.crop_box = (left, 0, left + min(crop_w, iw), ih)
+        if iw * self.aspect_h > ih * self.aspect_w:
+            crop_w = min(crop_width_for_height(ih, self.aspect_w, self.aspect_h), iw)
+            left = compute_crop_left(click_x, iw, crop_w)
+            self.crop_box = (left, 0, left + crop_w, ih)
+        else:
+            crop_h = min(crop_height_for_width(iw, self.aspect_w, self.aspect_h), ih)
+            top = compute_crop_top(click_y, ih, crop_h)
+            self.crop_box = (0, top, iw, top + crop_h)
         self.render()
 
     def on_click(self, event: tk.Event) -> None:  # type: ignore[type-arg]
         if self.pil_image is None:
             return
         ix = self.canvas_to_image_x(event.x)
-        if ix is None:
+        iy = self.canvas_to_image_y(event.y)
+        iw, ih = self.pil_image.size
+        if iw * self.aspect_h > ih * self.aspect_w and ix is None:
             return
-        self.set_crop_from_click(ix)
+        if iw * self.aspect_h <= ih * self.aspect_w and iy is None:
+            return
+        self.set_crop_from_click(ix, iy)
 
     def on_enter(self, _event: tk.Event | None = None) -> None:  # type: ignore[type-arg]
         if self.pil_image is None:
@@ -296,7 +353,7 @@ class CropApp:
 
     def on_right(self, _event: tk.Event | None = None) -> None:  # type: ignore[type-arg]
         if self.review is not None:
-            if self.review + 1 < len(self.history):
+            if self.review + 1 < len(self.visited):
                 self.review += 1
             else:
                 self.review = None
@@ -304,16 +361,37 @@ class CropApp:
             return
         if len(self.pending) < 2:
             return
-        skipped = self.pending.pop(0)
-        self.pending.append(skipped)
-        print(f"Skipped {skipped.name}")
+        postponed = self.pending.pop(0)
+        self.visited.append(postponed)
+        self.pending.append(postponed)
+        print(f"Postponed {postponed.name}")
+        self.load_current()
+
+    def on_skip(self, _event: tk.Event | None = None) -> None:  # type: ignore[type-arg]
+        path = self.current_path()
+        if path is None:
+            return
+        try:
+            path.unlink()
+        except OSError as err:
+            messagebox.showerror("Unable to delete image", f"{path}\n\n{err}", parent=self.root)
+            return
+        self.total -= 1
+        if self.review is not None:
+            self.review = sum(previous != path for previous in self.visited[:self.review])
+        self.pending = [image for image in self.pending if image != path]
+        self.history = [image for image in self.history if image != path]
+        self.visited = [image for image in self.visited if image != path]
+        if self.review is not None and self.review >= len(self.visited):
+            self.review = None
+        print(f"Deleted {path}")
         self.load_current()
 
     def on_left(self, _event: tk.Event | None = None) -> None:  # type: ignore[type-arg]
-        if not self.history:
+        if not self.visited:
             return
         if self.review is None:
-            self.review = len(self.history) - 1
+            self.review = len(self.visited) - 1
         elif self.review > 0:
             self.review -= 1
         else:
@@ -333,9 +411,12 @@ class CropApp:
         out = self.output_dir / path.name
         cropped.save(out, quality=95)
         print(f"Saved {out}  ({cropped.width}×{cropped.height})")
+        if path in self.pending:
+            self.pending.remove(path)
+            self.history.append(path)
         if self.review is None:
-            self.history.append(self.pending.pop(0))
-        elif self.review + 1 < len(self.history):
+            self.visited.append(path)
+        elif self.review + 1 < len(self.visited):
             self.review += 1
         else:
             self.review = None
@@ -352,7 +433,7 @@ def main() -> None:
 
     images = list_images(source_dir, output_dir)
     if not images:
-        print(f"No uncropped images left in {source_dir}")
+        print(f"No images left to crop in {source_dir}")
         sys.exit(0)
     print(f"{len(images)} remaining at {aspect_label} → {output_dir}")
     CropApp(images, output_dir, aspect_w, aspect_h, aspect_label).run()
